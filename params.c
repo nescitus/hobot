@@ -2,24 +2,23 @@
 #include "hobot.h"
 static int  raw;
 // ----------------- Initial Values for Tree Policy parameters ----------------
-int   N_SIMS             = 4000;
-int   MAX_TIME           = 10000; // max move time in milliseconds
-int   RAVE_EQUIV         = 3500;
-int   EXPAND_VISITS      = 8;
-int   PRIOR_EVEN         = 10;   // should be even number; 0.5 prior 
-int   PRIOR_SELFATARI    = 24;   // negative prior
-int   PRIOR_CAPTURE_ONE  = 70;
-int   PRIOR_CAPTURE_TWO  = 90;
-int   PRIOR_CAPTURE_MANY = 140;
-int   PRIOR_ATARI        = 5;
-int   PRIOR_DBL_ATARI    = 20;
-int   PRIOR_PAT3         = 10;
-int   PRIOR_LARGEPATTERN = 400;  // most moves have relatively small probability
-int   PRIOR_CFG[]        =     {24, 22, 8};
-int   LEN_PRIOR_CFG      = (sizeof(PRIOR_CFG)/sizeof(int));
-int   PRIOR_EMPTYAREA    = 24;
-int   PRIOR_OWNER        = 5;
-int lib_shortage_bonus[11] = { 0, 0, 12, 8, 3, 1, 0, 0, 0, 0, 0 };
+int   N_SIMS = 4000;
+int   MAX_TIME = 10000; // max move time in milliseconds
+int   RAVE_EQUIV = 2500;
+int   EXPAND_VISITS = 8;
+int   PRIOR_EVEN = 10;   // should be even number; 0.5 prior 
+int   PRIOR_SELFATARI = 10;   // negative prior
+int   PRIOR_CAPTURE_ONE = 15;
+int   PRIOR_CAPTURE_TWO = 25;
+int   PRIOR_CAPTURE_MANY = 30;
+int   PRIOR_ATARI = 2;
+int   PRIOR_DBL_ATARI = 4;
+int   PRIOR_PAT3 = 10;
+int   PRIOR_LARGEPATTERN = 200;  // most moves have relatively small probability
+int   PRIOR_CFG[] = { 24, 22, 8 };
+int   LEN_PRIOR_CFG = (sizeof(PRIOR_CFG) / sizeof(int));
+int   PRIOR_EMPTYAREA = 10;
+int   PRIOR_OWNER = 2;
 int DYNKOMI_PERIOD         = 100;
 double DYNKOMI_GREEN       = 0.65;
 

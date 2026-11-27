@@ -13,6 +13,9 @@ MIT licence (i.e. almost public domain)
 double URGENT_PATTERN_SCORE = 0.200; // triggers urgent move scenario
 double TENUKI_PATTERN_SCORE = 0.199; // allows tenuki in urgent move scenario
 double MERCY_LIMIT = 75;
+int USE_MERCY_BREAK = 0;
+
+int ownership_samples = 0;
 
 //========================= Definition of Data Structures =====================
 // Given a board of size NxN (N=9, 19, ...), we represent the position
@@ -563,6 +566,7 @@ double playout_score(Position *pos, int owner_map[], int score_count[2*N*N+1])
     }
     s1 = s;
     score_count[s + N*N]++;
+    ownership_samples++;  // One more completed, scored playout (no mercy break)
     return s1 - board_komi(pos) - board_delta_komi(pos);
 }
 
@@ -573,9 +577,9 @@ double mcplayout(Position* pos, int amaf_map[], int owner_map[],
     // player at the starting position; amaf_map is board-sized scratchpad recording
     // who played at a given position first
 
-    if (random_int(10000) <= PROB_UNIFORM_PLAYOUT * 10000.0)
-        return random_playout(pos, amaf_map, owner_map, score_count, disp);
-    else
+    //if (random_int(10000) <= PROB_UNIFORM_PLAYOUT * 10000.0)
+    //    return random_playout(pos, amaf_map, owner_map, score_count, disp);
+    // else
         return hobot_playout(pos, amaf_map, owner_map, score_count, disp);
 }
 
@@ -622,13 +626,14 @@ double random_playout(Position* pos, int amaf_map[], int owner_map[],
         }
 
         // mercy break
+        if (USE_MERCY_BREAK) {
+            double capt_score = get_capture_score(pos);
 
-        double capt_score = get_capture_score(pos);
-
-        if (capt_score > MERCY_LIMIT
-            || capt_score < -MERCY_LIMIT)
-        {
-            return capt_score;
+            if (capt_score > MERCY_LIMIT
+                || capt_score < -MERCY_LIMIT)
+            {
+                return capt_score;
+            }
         }
 
     }
@@ -637,109 +642,189 @@ double random_playout(Position* pos, int amaf_map[], int owner_map[],
     return s;
 }
 
-double hobot_playout(Position *pos, int amaf_map[], int owner_map[],
-                                           int score_count[2*N*N+1], int disp)
-// Start a Monte Carlo playout from a given position, return score for to-play
-// player at the starting position; amaf_map is board-sized scratchpad 
-// recording who played at a given position first
+
+Point ownership_focus(Position* pos,
+    const int owner_map[],
+    int samples)
+{
+    if (samples < 1000)
+        return PASS_MOVE;
+
+    // Sample candidates rather than scan the entire board.
+    for (int attempt = 0; attempt < 24; attempt++) {
+        int x = random_int(board_size(pos)) + 1;
+        int y = random_int(board_size(pos)) + 1;
+        Point pt = y * (N + 1) + x;
+
+        if (point_color(pos, pt) != EMPTY)
+            continue;
+
+        double ownership =
+            (double)owner_map[pt] / samples;
+
+        if (fabs(ownership) > 0.65)
+            continue;
+
+        // Avoid empty, strategically uninteresting areas.
+        if (point_nlibs(pos, pt) == 4)
+            continue;
+
+        return pt;
+    }
+
+    return PASS_MOVE;
+}
+
+
+
+#define PROB_HEURISTIC_THREAT 0.125
+
+double hobot_playout(Position* pos, int amaf_map[], int owner_map[],
+    int score_count[2 * N * N + 1], int disp)
 {
     int depth = 0;
-    double s=0.0;
-    int    passes=0;
-    Point  last_moves_neighbors[40], moves[BOARDSIZE], move;
-    if(disp) {
+    double s = 0.0;
+    int passes = 0;
+
+    Point last_moves_neighbors[40];
+    Point moves[BOARDSIZE];
+    Point move;
+
+    if (disp) {
         disp_ladder = 1;
         fprintf(stderr, "** SIMULATION **\n");
     }
-    if (board_nmoves(pos)>0 && board_last_move(pos)==0) passes=1;
+
+    if (board_nmoves(pos) > 0 &&
+        board_last_move(pos) == PASS_MOVE)
+        passes = 1;
 
     while (passes < 2 && board_nmoves(pos) < MAX_GAME_LEN) {
         hobot_assert(pos, all_blocks_OK(pos));
-        move = 0;
-        if(disp) { 
+        move = PASS_MOVE;
+
+        if (disp) {
             fprintf(stderr, "mcplayout: idum = %u\n", idum);
             print_pos(pos, stderr, NULL);
         }
-        // We simply try the moves our heuristics generate, in a particular
-        // order, but not with 100% probability; this is on the border between
-        // "rule-based playouts" and "probability distribution playouts".
 
-        make_list_last_moves_neighbors(pos, last_moves_neighbors, 4);
+        make_list_last_moves_neighbors(
+            pos, last_moves_neighbors, 4);
 
-        // 1. Capture heuristic suggestions
+        // 1. Local captures and escapes.
+        move = choose_capture_move(
+            pos, last_moves_neighbors,
+            PROB_HEURISTIC_CAPTURE, disp);
 
-        if((move=choose_capture_move(pos, last_moves_neighbors, 
-                        PROB_HEURISTIC_CAPTURE, disp)) != PASS_MOVE)
-                goto found;
+        if (move != PASS_MOVE)
+            goto found;
 
-        // 2. Large pattern heuristic suggestions
-        // (in the first 1/3 of the simulations
-        // and at low depths)
-
-        if (depth < 8 && is_beyond_one_third == 0) 
+        // 2. NEW: occasionally attack a three-liberty block.
+        if (hobot_color == WHITE && random_int(10000) <
+            PROB_HEURISTIC_THREAT * 10000.0)
         {
-            if (random_int(10000) <= PROB_HEURISTIC_LARGE_PAT * 10000.0) 
-            {
-                Point allmoves[BOARDSIZE];
-                gen_potential_tree_moves(pos, allmoves, BOARD_IMIN - 1);
+            Color enemy =
+                color_other(board_color_to_play(pos));
 
-                if (gen_playout_moves_pat_large(pos, allmoves, 1.000, moves)) {
-                    mark_init(already_suggested);
-                    if ((move = choose_from(pos, moves, "pat", disp)) != PASS_MOVE) {
-                        mark_release(already_suggested);
-                        goto found;
+            slist_clear(moves);
+
+            // Rotate the inspection order to reduce
+            // systematic coordinate-order bias.
+            int count = slist_size(last_moves_neighbors);
+
+            if (count > 0) {
+                int start = random_int(count);
+
+                for (int i = 0; i < count; i++) {
+                    int index = 1 + (start + i) % count;
+                    Point pt = last_moves_neighbors[index];
+
+                    if (has_two_lib_neighbour(
+                        pos, pt, enemy))
+                    {
+                        slist_push(moves, pt);
                     }
-                    mark_release(already_suggested);
                 }
             }
-        }
 
-        // 3. 3x3 patterns heuristic suggestions
+            if (slist_size(moves) > 0) {
+                mark_init(already_suggested);
 
-        if (gen_playout_moves_pat3(pos, last_moves_neighbors,
-                                           PROB_HEURISTIC_PAT3, moves)) {
-            mark_init(already_suggested);
-            if((move=choose_from(pos, moves, "pat3", disp)) != PASS_MOVE) {
+                move = choose_from(
+                    pos, moves, "threat", disp);
+
                 mark_release(already_suggested);
-                goto found;
+
+                if (move != PASS_MOVE)
+                    goto found;
             }
-            mark_release(already_suggested);
         }
-            
-        // 4. Random move suggestions
 
-        int x0 = random_int(N) + 1, y0 = random_int(N) + 1;
-        move = choose_random_move(pos, y0*(N+1) + x0 , disp);
+        // 3. Local 3x3 patterns.
+        if (gen_playout_moves_pat3(
+            pos, last_moves_neighbors,
+            PROB_HEURISTIC_PAT3, moves))
+        {
+            mark_init(already_suggested);
 
-found:
+            move = choose_from(
+                pos, moves, "pat3", disp);
+
+            mark_release(already_suggested);
+
+            if (move != PASS_MOVE)
+                goto found;
+        }
+
+        // 4. Occasionally investigate uncertain territory.
+        Point start = PASS_MOVE;
+
+        if (random_int(16) == 0) {
+            start = ownership_focus(
+                pos, owner_map, ownership_samples);
+        }
+
+        // 5. Random fallback.
+        if (start == PASS_MOVE) {
+            int x = random_int(N) + 1;
+            int y = random_int(N) + 1;
+            start = y * (N + 1) + x;
+        }
+
+        move = choose_random_move(pos, start, disp);
+
+    found:
         depth++;
-        if (move == PASS_MOVE) {      // No valid move : pass
+
+        if (move == PASS_MOVE) {
             pass_move(pos);
             passes++;
         }
-        else 
-        {
-            if (amaf_map[move] == 0)      // mark the point with 1 for BLACK
-                // WHITE because in michi.py pos is updated after this line
-                amaf_map[move] = (board_color_to_play(pos) == WHITE ? 1 : -1);
-                // TODO: make amaf premium depth-dependent
+        else {
+            if (amaf_map[move] == 0) {
+                amaf_map[move] =
+                    (board_color_to_play(pos) == WHITE)
+                    ? 1 : -1;
+            }
+
             passes = 0;
         }
 
-        // mercy break
+        if (USE_MERCY_BREAK) {
+            double capt_score = get_capture_score(pos);
 
-        double capt_score = get_capture_score(pos);
-
-        if (capt_score > MERCY_LIMIT
-        || capt_score < -MERCY_LIMIT) 
-        {
-            return capt_score;
+            if (capt_score > MERCY_LIMIT ||
+                capt_score < -MERCY_LIMIT)
+            {
+                return capt_score;
+            }
         }
-
     }
+
     s = playout_score(pos, owner_map, score_count);
     return s;
 }
+
 
 int get_capture_score(Position* pos)
 {
@@ -828,71 +913,102 @@ void expand(Position *pos, TreeNode *tree, int owner_map[])
 
     tree->nchildren = nchildren;
 
-    // Update the prior for the capture.
+    // Capture priors.
+    // Keep candidate lists separate from tactical scratch lists.
     // Bonus depends on the number of captured stones
     // (one, two, many). Furthermore, we try to detect
     // non-urgent captures, so that we give them a smaller
     // bonus.
 
-    gen_playout_moves_capture(pos, allpoints, 1, 1, moves, sizes);
-    
-    int k = 1;
-    FORALL_IN_SLIST(moves, pt)
-    {
-        char* ret = play_move(pos, pt);
+    Point capture_moves[BOARDSIZE];
+    Info  capture_sizes[BOARDSIZE];
 
-        if (ret[0] != 0)  // legality check
+    Point tactical_moves[BOARDSIZE];
+    Info  tactical_sizes[BOARDSIZE];
+
+    gen_playout_moves_capture(pos, allpoints, 1, 1,
+        capture_moves, capture_sizes);
+
+    for (int k = 1; k <= slist_size(capture_moves); k++) {
+        Point pt = capture_moves[k];
+        int captured = capture_sizes[k];
+
+        // The move may have been excluded during tree expansion.
+        node = childset[pt];
+        if (node == NULL)
+            continue;
+
+        // Check legality for the actual player.
+        char* ret = play_move(pos, pt);
+        if (ret[0] != 0)
             continue;
 
         undo_move(pos);
 
-        // TODO: detect situations when both sides can capture
+        int captured_by_move = 0;
+        int saved_by_move = 0;
 
-        int capture_may_be_urgent = 1; // default assumption
+        int rescues = is_rescuing_capture(
+            pos, pt, &captured_by_move, &saved_by_move);
 
-        // We check if playing at the last remaining liberty
-        // would give the opponent more liberties. If not,
-        // capture is not urgent and will have smaller weight.
+        int capture_may_be_urgent = 1;
+
+        // Check whether the opponent could safely play
+        // at the capture point instead.
+        /**/
+        pos->to_play = color_other(pos->to_play);
+
+        ret = play_move(pos, pt);
+
+        if (ret[0] == 0) {
+            int in_atari = fix_atari(
+                pos, pt,
+                SINGLEPT_OK,
+                TWOLIBS_TEST,
+                !TWOLIBS_EDGE_ONLY,
+                tactical_moves,
+                tactical_sizes
+            );
+
+            if (in_atari)
+                capture_may_be_urgent = 0;
+
+            undo_move(pos);
+        }
 
         pos->to_play = color_other(pos->to_play);
 
-       char* ret2 = play_move(pos, pt);
-            
-       // TODO: proper handling of illegal moves
-       // (ko? suicide?)
+        int capture_bonus;
 
-       if (ret2[0] != 0) 
-       {
-           goto out;
-       }
+        if (capture_may_be_urgent) {
+            capture_bonus = get_capture_bonus(
+                captured,
+                PRIOR_CAPTURE_ONE,
+                PRIOR_CAPTURE_TWO,
+                PRIOR_CAPTURE_MANY
+            );
+        }
+        else {
+            capture_bonus = get_capture_bonus(
+                captured, PRIOR_CAPTURE_ONE / 2,
+                PRIOR_CAPTURE_TWO / 2,
+                PRIOR_CAPTURE_MANY / 2
+            );
+        }
 
-       int in_atari = fix_atari(pos, pt, SINGLEPT_OK, TWOLIBS_TEST,
-                !TWOLIBS_EDGE_ONLY, moves, sizes);
+        if (rescues) {
+            // Experimental: reward the defensive value
+            // of a countercapture.
+            int rescued = saved_by_move;
 
-       if (in_atari)
-          capture_may_be_urgent = 0;
-            
-        undo_move(pos);
+            if (rescued > 5)
+                rescued = 5;
 
-        out:
-
-        pos->to_play = color_other(pos->to_play);
-       
-        // end of checking for capture's urgency
-
-        node = childset[pt];
-
-        int capture_bonus = 0;
-
-        if (capture_may_be_urgent == 1)
-            capture_bonus = get_capture_bonus(sizes[k], PRIOR_CAPTURE_ONE, PRIOR_CAPTURE_TWO, PRIOR_CAPTURE_MANY);
-        else 
-            capture_bonus = get_capture_bonus(sizes[k], 10, 15, 30);
+            capture_bonus += 9 * rescued;
+        }
 
         node->prior_visits += capture_bonus;
         node->prior_wins += capture_bonus;
-
-        k++;
     }
 
     // Update the prior for the 3x3 patterns suggestions
@@ -949,7 +1065,7 @@ void expand(Position *pos, TreeNode *tree, int owner_map[])
                 node->prior_visits += PRIOR_EMPTYAREA / 2;
                 node->prior_wins += PRIOR_EMPTYAREA / 2;
             }
-            else if (height == 4) {
+            else if (height == 4 && board_size(pos) != 9) {
                 node->prior_visits += PRIOR_EMPTYAREA;
                 node->prior_wins += 0;
             }
@@ -984,8 +1100,8 @@ void expand(Position *pos, TreeNode *tree, int owner_map[])
         undo_move(&pos2);
 
         // preference for contested areas
-
-        if (global_simulation_count > 2000) {
+        
+        if (ownership_samples > 2000) {
             double ownership = 100 * owner_map[pt] / global_simulation_count;
 
             //sprintf(buf, "map %d cnt %d product %5.5f", owner_map[pt], global_nodecount, ownership);
@@ -1114,14 +1230,7 @@ void expand(Position *pos, TreeNode *tree, int owner_map[])
                 }
             }
         }
-        else {
-            int min_libs;
-                min_libs = get_min_libs(pos, pt);
-            if (min_libs < 10) {
-                node->prior_visits += lib_shortage_bonus[min_libs];
-                node->prior_wins += lib_shortage_bonus[min_libs];
-            }
-        }
+
         undo_move(&pos2);
     }
 
@@ -1232,19 +1341,101 @@ TreeNode* best_move(TreeNode *tree, TreeNode **except)
 
 void dump_subtree(TreeNode *node, double thres, char *indent, FILE *f
                                                                 , int recurse);
-TreeNode* most_urgent(TreeNode **children, int nchildren, int disp)
+
+
+/**
+#define C_PUCT 2.0
+
+TreeNode* most_urgent(TreeNode* parent, int disp)
+{
+    TreeNode** children = parent->children;
+    int nchildren = parent->nchildren;
+
+    if (nchildren <= 0)
+        return NULL;
+
+    double prior_sum = 0.0;
+
+    for (int i = 0; i < nchildren; i++) {
+        TreeNode* child = children[i];
+
+        double p = (double)child->prior_wins
+            / child->prior_visits;
+
+        prior_sum += p;
+    }
+
+    if (prior_sum <= 0.0)
+        prior_sum = 1.0;
+
+    double sqrt_visits =
+        sqrt((double)parent->visits + 1.0);
+
+    double best_score = -1e30;
+    TreeNode* best = children[0];
+
+    SHUFFLE(TreeNode*, children, nchildren);
+
+    for (int i = 0; i < nchildren; i++) {
+        TreeNode* child = children[i];
+
+        // Preserve Michi's virtual wins and visits.
+        double q =
+            (double)(child->wins + child->prior_wins) /
+            (child->visits + child->prior_visits);
+
+        // Normalize heuristic prior weights.
+        double p =
+            ((double)child->prior_wins /
+                child->prior_visits) / prior_sum;
+
+        double u =
+            C_PUCT * p * sqrt_visits /
+            (1.0 + child->visits);
+
+        //double score = q + u;
+
+        double beta = 0.0;
+        double rave_q = q;
+
+        if (child->amaf_visits > 0) {
+            rave_q = (double)child->amaf_wins
+                / child->amaf_visits;
+
+            double v = child->visits + child->prior_visits;
+
+            beta = child->amaf_visits /
+                (child->amaf_visits + v +
+                    (double)v * child->amaf_visits / RAVE_EQUIV);
+        }
+
+        double score = (1.0 - beta) * q
+            + beta * rave_q
+            + u;
+
+        if (score > best_score) {
+            best_score = score;
+            best = child;
+        }
+    }
+
+    return best;
+}
+*/
+
+TreeNode* most_urgent(TreeNode** children, int nchildren, int disp)
 // Return the most urgent child to play
 {
-    int    k=0;
-    double urgency, umax=0;
-    TreeNode *urgent = children[0];
+    int    k = 0;
+    double urgency, umax = 0;
+    TreeNode* urgent = children[0];
 
     // Randomize the order of the nodes
-    SHUFFLE(TreeNode *, children, nchildren);
+    SHUFFLE(TreeNode*, children, nchildren);
 
-    for (TreeNode **child = children ; *child != NULL ; child++) {
+    for (TreeNode** child = children; *child != NULL; child++) {
         if (disp)
-            dump_subtree(*child, N_SIMS/50, "", stderr, 0);
+            dump_subtree(*child, N_SIMS / 50, "", stderr, 0);
         urgency = rave_urgency(*child);
         if (urgency > umax) {
             umax = urgency;
@@ -1270,8 +1461,10 @@ int tree_descend(Position *pos, TreeNode *tree, int amaf_map[], int owner_map[],
             print_pos(pos, stderr, NULL);
         
         // Pick the most urgent child
-        TreeNode *node = most_urgent(nodes[last]->children, 
-                                            nodes[last]->nchildren, disp);
+        //TreeNode* node = most_urgent(nodes[last], disp);
+        TreeNode* node = most_urgent(nodes[last]->children,
+            nodes[last]->nchildren, disp);
+
         nodes[++last] = node;
         move = node->move;
         if (disp) { fprintf(stderr, "chosen "); ppoint(move); }
@@ -1293,43 +1486,76 @@ int tree_descend(Position *pos, TreeNode *tree, int amaf_map[], int owner_map[],
     return last;
 }
 
-void tree_update(Position *pos, TreeNode **nodes, int last
-                                    , int amaf_map[], double score, int disp)
-// Store simulation result in the tree (nodes is the tree path)
+// RAVE version, currently worse
+/**
+void tree_update(Position* pos, TreeNode** nodes, int last,
+    int amaf_map[], double score, int disp)
 {
-    int amaf_map_value = 1;
-    if (board_color_to_play(pos) == WHITE) {
-        amaf_map_value = -1;
-        score = -score;  // score > 0 means the player in the first node wins
-    }
-    for (int k=0 ; k<=last ; k++) {
-        TreeNode *n= nodes[k];
-        if(disp) {
-            char str[8]; 
-            str_coord(n->move, str);
-            fprintf(stderr, "updating %s %d\n", str, score<0.0); 
-        }
-        n->visits += 1;         // TODO put it in tree_descend when parallelize
-        n->wins += score<0.0;  // score is for to-play, node stats for just-played
-        
-        // Update the node children AMAF stats with moves we made 
-        // with their color
-        if (n->children != NULL) {
-            for (TreeNode **child = n->children ; *child != NULL ; child++) {
-                if ((*child)->move == 0) continue;
-                if (amaf_map[(*child)->move] == amaf_map_value) {
-                    if (disp) {
-                        char str[8];
-                        str_coord((*child)->move, str);
-                        fprintf(stderr, "  AMAF updating %s %d\n", str,score>0);
-                    }
-                    (*child)->amaf_wins += score > 0; // reversed perspective
-                    (*child)->amaf_visits += 1;
+    // Playout score is positive for Black.
+    Color root_color = board_color_to_play(pos);
+
+    double root_score =
+        (root_color == BLACK) ? score : -score;
+
+    for (int k = 0; k <= last; k++) {
+        TreeNode* node = nodes[k];
+
+        // Ordinary node statistics belong to the
+        // player who just played.
+        double node_score =
+            (k & 1) ? root_score : -root_score;
+
+        node->visits++;
+        node->wins += (node_score > 0.0);
+
+        // Player to move at this node.
+        Color to_play = (k & 1)
+            ? color_other(root_color)
+            : root_color;
+
+        int amaf_color = (to_play == BLACK) ? 1 : -1;
+
+        // AMAF child statistics belong to the player
+        // who would play that child move.
+        double child_score =
+            (k & 1) ? -root_score : root_score;
+
+        if (node->children != NULL) {
+            for (int i = 0; i < node->nchildren; i++) {
+                TreeNode* child = node->children[i];
+
+                if (child->move == PASS_MOVE)
+                    continue;
+
+                if (amaf_map[child->move] == amaf_color) {
+                    child->amaf_visits++;
+                    child->amaf_wins += (child_score > 0.0);
                 }
             }
         }
-        score = -score;
-        amaf_map_value = -amaf_map_value;
+    }
+} */
+
+void tree_update(Position* pos, TreeNode** nodes, int last,
+    int amaf_map[], double score, int disp)
+{
+    // Playout score is positive for BLACK.
+    // Convert to root player's perspective.
+    double root_score =
+        (pos->to_play == BLACK) ? score : -score;
+
+    for (int k = last; k >= 0; k--) {
+        TreeNode* node = nodes[k];
+
+        // Michi stores wins for the player
+        // who JUST PLAYED to reach this node.
+        double player_score =
+            (k & 1) ? root_score : -root_score;
+
+        node->visits++;
+
+        if (player_score > 0.0)
+            node->wins++;
     }
 }
 
@@ -1447,8 +1673,8 @@ Point tree_search(Position *pos, TreeNode *tree, int n, int owner_map[],
         // adjust dynamic komi 
         // (increase difficulty while winning handily)
 
-        if (is_beyond_halfway && (i % DYNKOMI_PERIOD == 0))
-            adjust_komi(pos, best_wr);
+        //if (is_beyond_halfway && (i % DYNKOMI_PERIOD == 0))
+        //    adjust_komi(pos, best_wr);
 
         // try to shorten search when the second best move
         // cannot beat the best one

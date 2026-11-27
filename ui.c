@@ -571,7 +571,7 @@ char* gtp_best_moves(TreeNode *tree)
 char* gtp_owner_map(Position *pos, int owner_map[BOARDSIZE])
 {
     char str[12], str2[20];
-    double nsims=nplayouts_real, p;
+    double nsims=2000, p;
 
     sprintf(buf, "INFLUENCE");
     FORALL_POINTS(pos, pt) {

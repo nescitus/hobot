@@ -78,7 +78,7 @@ int is_position_clear_enough(void)
 Status mcts_point_status(Point pt, int owner_map[BOARDSIZE])
 // Status of points: OWN_BY_BLACK, OWN_BY_WHITE or UNKNOWN
 {
-    double nsims=nplayouts_real;
+    double nsims=ownership_samples;
     Status p_status;
 
     if ((double)owner_map[pt] > 0.8*nsims)
@@ -104,6 +104,7 @@ void compute_all_status(Position *pos, int owner_map[BOARDSIZE],
 
     // Launch a full depth MCTS search in order to compute owner_map
 
+    ownership_samples = 0;
     memset(owner_map, 0, BOARDSIZE*sizeof(int));
     nplayouts_real = 0;
     tree_search(pos, tree, 2*N_SIMS, owner_map, score_count, 0);
@@ -269,15 +270,17 @@ Point genmove (Game *game, TreeNode **tree, int *owner_map, int *score_count)
 
     // example how you can pit two engine versions against one another:
 
-    /**/
-    if (hobot_color == WHITE) {
-
-    //
-
-        PRIOR_CAPTURE_TWO = 140;
+    /**
+    if (hobot_color == BLACK) {
+        PRIOR_CFG[0] = 24;
+        PRIOR_CFG[1] = 22;
+        PRIOR_CFG[2] = 8;
+    
     }
     else {
-        PRIOR_CAPTURE_TWO = 140;
+        PRIOR_CFG[0] = 12;
+        PRIOR_CFG[1] = 11;
+        PRIOR_CFG[2] = 4;
     }
     /**/
 
@@ -317,6 +320,7 @@ Point genmove (Game *game, TreeNode **tree, int *owner_map, int *score_count)
 
         }
 
+        ownership_samples = 0;
         memset(owner_map, 0, BOARDSIZE*sizeof(int));
         memset(score_count, 0, (2*N*N+1)*sizeof(int));
         if (use_dynamic_komi)

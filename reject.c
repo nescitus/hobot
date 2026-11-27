@@ -6,6 +6,20 @@ int is_rejected_in_tree(Position* pos, Point pt) {
     return is_rejected_by_height(pos, pt);
 }
 
+static inline int is_tengen(Position* pos, Point pt)
+{
+    int size = board_size(pos);
+
+    if (size % 2 == 0)
+        return 0;
+
+    int row = pt / (N + 1) - (N - size);
+    int col = pt % (N + 1);
+    int center = size / 2 + 1;
+
+    return row == center && col == center;
+}
+
 int is_rejected_in_playout(Position* pos, Point pt) {
 
     if (point_color(pos, pt) != EMPTY)
@@ -15,6 +29,9 @@ int is_rejected_in_playout(Position* pos, Point pt) {
 }
 
 int is_rejected_by_height(Position* pos, Point pt) {
+
+    //if (is_tengen(pos, pt))
+    //    return 0;
 
     int height = line_height(pt, board_size(pos));
 
